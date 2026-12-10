@@ -80,7 +80,7 @@ class Semestre(models.Model):
     fim = models.DateField()
     numero = models.SmallIntegerField()
 
-    aluno = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    aluno = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
 
     # Criação de constraints para o banco -> condition=models.Q recebe a comparação usando os
     # sufixos __gt=greater than, __gte grater than or equal, __lt less than, __lte less than or equal
@@ -109,6 +109,18 @@ class Materia(models.Model):
             )
         ]
 
+    # Função pra retornar as faltas restantes
+    def contar_faltas_restantes(self):
+        faltasConfirmadas = Presenca.objects.filter(
+            aula__materia=self,
+            status='faltou'
+        ).count()
+
+        totalFaltasDisponiveis = 0.25 * self.totalAulas
+
+        faltasRestantes = totalFaltasDisponiveis - faltasConfirmadas
+        return faltasRestantes
+
 class BlocoAula(models.Model):
     horarioInicio = models.TimeField()
     horarioFim = models.TimeField()
@@ -135,4 +147,4 @@ class Aula(models.Model):
 class Presenca(models.Model):
     status = models.CharField(choices=StatusPresenca, max_length=20, default='pendente')
 
-    aula = models.ForeignKey(Aula, on_delete=models.CASCADE)
+    aula = models.ForeignKey(Aula, on_delete=models.CASCADE, related_name='presencas')
