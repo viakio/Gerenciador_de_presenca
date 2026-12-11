@@ -1,5 +1,38 @@
+from datetime import timedelta
+from django.db import transaction
 from rest_framework import serializers
 from .models import Aluno, Aula, Materia, BlocoAula, Semestre, Presenca
+from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+from django.contrib.auth.password_validation import validate_password
+
+# Mapeia as chaves do modelo (DiaSemana) para o padrão .weekday() do Python (0 = Segunda ... 5 = Sábado)
+DIAS_SEMANA_MAP = {
+    "seg": 0,
+    "ter": 1,
+    "qua": 2,
+    "qui": 3,
+    "sex": 4,
+    "sab": 5,
+}
+
+class AlunoCadastroSerializer(serializers.ModelSerializer):
+    password = serializers.CharField(
+        write_only=True,
+        required=True,
+        validators=[validate_password],
+    )
+
+    class Meta:
+        model = Aluno
+        fields = ["id", "email", "password"]
+        read_only_fields = ["id"]
+
+    def create(self, validated_data):
+        # Usa o AlunoManager.create_user para criptografar a senha com set_password()
+        return Aluno.objects.create_user(
+            email=validated_data["email"],
+            password=validated_data["password"],
+        )
 
 class SemestreSerializer(serializers.ModelSerializer):
     class Meta:
@@ -24,6 +57,100 @@ class AulaMenuSerializer(serializers.ModelSerializer):
         fields = ["id","data","tipoAula"]
         read_only_fields = ["id"]
 
+class BlocoAulaSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = BlocoAula
+        # Não incluímos 'materia' aqui porque ela ainda não existe no momento da validação
+        fields = ["id", "diaSemana", "horarioInicio", "horarioFim"]
+        read_only_fields = ["id"]
+
+    def validate(self, attrs):
+        if attrs["horarioFim"] <= attrs["horarioInicio"]:
+            raise serializers.ValidationError(
+                {"horarioFim": "O horário de término deve ser maior que o de início."}
+            )
+        return attrs
+    
+class MateriaCreateSerializer(serializers.ModelSerializer):
+    # source='blocoaula_set' conecta a chave JSON 'blocos' ao relacionamento reverso padrão do Django
+    blocos = BlocoAulaSerializer(many=True, source="blocoaula_set")
+
+    class Meta:
+        model = Materia
+        fields = ["id", "nome", "totalAulas", "limiteFaltas", "blocos"]
+        read_only_fields = ["id"]
+
+    def validate(self, attrs):
+        if attrs["totalAulas"] <= attrs["limiteFaltas"]:
+            raise serializers.ValidationError(
+                {"limiteFaltas": "O limite de faltas deve ser menor que o total de aulas."}
+            )
+
+        if not attrs.get("blocoaula_set"):
+            raise serializers.ValidationError(
+                {"blocos": "A matéria deve ter pelo menos um bloco de aula cadastrado."}
+            )
+
+        return attrs
+    
+    def create(self, validated_data):
+        # Separa a lista de blocos antes de criar a matéria
+        blocos_data = validated_data.pop("blocoaula_set")
+        semestre = validated_data["semestre"]
+        
+        # transaction.atomic garante tudo-ou-nada: se falhar ao criar um bloco, a matéria não fica órfã
+        with transaction.atomic():
+            # 1. Cria a matéria
+            materia = Materia.objects.create(**validated_data)
+
+            # 2. Cria os blocos de aula da semana
+            BlocoAula.objects.bulk_create([
+                BlocoAula(materia=materia, **bloco)
+                for bloco in blocos_data
+            ])
+
+            # 3. Prepara as aulas percorrendo do início ao fim do semestre
+            aulas_para_criar = []
+            data_atual = semestre.inicio
+
+            while data_atual <= semestre.fim:
+                dia_semana_atual = data_atual.weekday()
+
+                for bloco in blocos_data:
+                    if DIAS_SEMANA_MAP[bloco["diaSemana"]] == dia_semana_atual:
+                        aulas_para_criar.append(
+                            Aula(
+                                materia=materia,
+                                data=data_atual,
+                                tipoAula="normal",
+                            )
+                        )
+
+                data_atual += timedelta(days=1)
+
+            # 4. Salva todas as aulas de uma vez (no Django 5+, bulk_create já retorna os IDs gerados)
+            aulas_criadas = Aula.objects.bulk_create(aulas_para_criar)
+
+            # 5. Cria um registro de presença 'pendente' para cada aula gerada
+            Presenca.objects.bulk_create([
+                Presenca(aula=aula, status="pendente")
+                for aula in aulas_criadas
+            ])
+
+        return materia
+    
+class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
+    def validate(self, attrs):
+        # Valida email e password e gera os tokens 'access' e 'refresh'
+        data = super().validate(attrs)
+
+        # self.user já contém a instância autenticada de Aluno
+        data["aluno"] = {
+            "id": self.user.id,
+            "email": self.user.email,
+            "temSemestre": hasattr(self.user, "semestre"),
+        }
+        return data
 class AulaMenuSemanalSerializer(serializers.ModelSerializer):
     # Pegamos o nome da matéria (source='materia.nome' quer dizer que o campo materiaNome vem de aula.materia.nome)
     nomeMateria = serializers.CharField(source='materia.nome', read_only=True)
