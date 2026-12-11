@@ -93,6 +93,9 @@ class Semestre(models.Model):
             )
         ]
 
+    def __str__(self):
+        return f"Semestre {self.numero} ({self.inicio} a {self.fim})"
+
 class Materia(models.Model):
     nome = models.CharField(null=False, blank=False, max_length=60)
     totalAulas = models.SmallIntegerField()
@@ -121,6 +124,9 @@ class Materia(models.Model):
         faltasRestantes = totalFaltasDisponiveis - faltasConfirmadas
         return faltasRestantes
 
+    def __str__(self):
+        return self.nome
+
 class BlocoAula(models.Model):
     horarioInicio = models.TimeField()
     horarioFim = models.TimeField()
@@ -137,6 +143,10 @@ class BlocoAula(models.Model):
             )
         ]
 
+    def __str__(self):
+        return f"{self.materia.nome} - {self.get_diaSemana_display()} ({self.horarioInicio} às {self.horarioFim})"
+
+
 class Aula(models.Model):
     data = models.DateField()
     tipoAula = models.CharField(choices=TipoAula, max_length=30)
@@ -144,7 +154,14 @@ class Aula(models.Model):
 
     materia = models.ForeignKey(Materia, on_delete=models.CASCADE)
 
+    def __str__(self):
+        return f"{self.materia.nome} - {self.data} ({self.get_tipoAula_display()})"
+
+
 class Presenca(models.Model):
     status = models.CharField(choices=StatusPresenca, max_length=20, default='pendente')
 
     aula = models.ForeignKey(Aula, on_delete=models.CASCADE, related_name='presencas')
+
+    def __str__(self):
+        return f"{self.aula} - {self.status}"
