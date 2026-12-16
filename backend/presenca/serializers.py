@@ -2,7 +2,7 @@ from datetime import timedelta
 from django.db import transaction
 from rest_framework import serializers
 from .models import Aluno, Aula, Materia, BlocoAula, Semestre, Presenca
-from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+from rest_framework_simplejwt.serializers import TokenObtainPairSerializer 
 from django.contrib.auth.password_validation import validate_password
 
 # Mapeia as chaves do modelo (DiaSemana) para o padrão .weekday() do Python (0 = Segunda ... 5 = Sábado)
@@ -40,6 +40,11 @@ class SemestreSerializer(serializers.ModelSerializer):
         fields = ["id","inicio","fim","numero"]
         read_only_fields = ["id"]
 
+    def validate(self, attrs):
+        if attrs["fim"] <= attrs["inicio"]:
+            raise serializers.ValidationError("A data de fim deve ser posterior à data de início.")
+        return attrs
+
 class MateriaMenuSerializer(serializers.ModelSerializer):
     faltasRestantes = serializers.SerializerMethodField()
 
@@ -52,10 +57,16 @@ class MateriaMenuSerializer(serializers.ModelSerializer):
         return materia.contar_faltas_restantes()
 
 class AulaMenuSerializer(serializers.ModelSerializer):
+    temPendencia = serializers.SerializerMethodField()
+
     class Meta:
         model = Aula
-        fields = ["id","data","tipoAula"]
+        fields = ["id","data","tipoAula", "temPendencia"]
         read_only_fields = ["id"]
+
+    def get_temPendencia(self, aula):
+        # Retorna true se a aula tem status 'pendente'
+        return aula.presencas.filter(status='pendente').exists()
 
 class BlocoAulaSerializer(serializers.ModelSerializer):
     class Meta:
@@ -110,21 +121,26 @@ class MateriaCreateSerializer(serializers.ModelSerializer):
             ])
 
             # 3. Prepara as aulas percorrendo do início ao fim do semestre
+            # Descobre de antemão quais dias da semana têm pelo menos um bloco
+            # (um set evita duplicar: 2 blocos na mesma segunda não geram 2 entradas)
+            dias_com_aula = {
+                DIAS_SEMANA_MAP[bloco["diaSemana"]] for bloco in blocos_data
+            }
+
             aulas_para_criar = []
             data_atual = semestre.inicio
 
             while data_atual <= semestre.fim:
-                dia_semana_atual = data_atual.weekday()
-
-                for bloco in blocos_data:
-                    if DIAS_SEMANA_MAP[bloco["diaSemana"]] == dia_semana_atual:
-                        aulas_para_criar.append(
-                            Aula(
-                                materia=materia,
-                                data=data_atual,
-                                tipoAula="normal",
-                            )
+                # Cria apenas UMA Aula por dia, mesmo que existam vários blocos
+                # cadastrados para esse dia da semana
+                if data_atual.weekday() in dias_com_aula:
+                    aulas_para_criar.append(
+                        Aula(
+                            materia=materia,
+                            data=data_atual,
+                            tipoAula="normal",
                         )
+                    )
 
                 data_atual += timedelta(days=1)
 
