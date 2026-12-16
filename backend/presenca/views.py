@@ -46,6 +46,13 @@ class CadastroView(APIView):
             )
 
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+    
+class CadastroSemestreView(generics.CreateAPIView):
+    permission_classes = [IsAuthenticated]
+    serializer_class = SemestreSerializer
+
+    def perform_create(self, serializer):
+        serializer.save(aluno=self.request.user)
 
 class LoginView(TokenObtainPairView):
     permission_classes = [AllowAny]
@@ -79,10 +86,16 @@ class MenuView(APIView):
             "semestre": SemestreSerializer(semestre).data
         })
     
-class MateriaCreateView(APIView):
+class MateriaListCreateView(generics.ListCreateAPIView):
     permission_classes = [IsAuthenticated]
+    serializer_class = MateriaCreateSerializer
 
-    def post(self, request, format=None):
+    def get_queryset(self):
+        return Materia.objects.filter(
+            semestre=self.request.user.semestre
+        ).prefetch_related("blocoaula_set")
+
+    def create(self, request, *args, **kwargs):
         try:
             semestre = request.user.semestre
         except ObjectDoesNotExist:
@@ -91,13 +104,10 @@ class MateriaCreateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        serializer = MateriaCreateSerializer(data=request.data)
-        if serializer.is_valid():
-            # O argumento passado em .save() é injetado automaticamente no validated_data do .create()
-            serializer.save(semestre=semestre)
-            return Response(serializer.data, status=status.HTTP_201_CREATED)
-
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save(semestre=semestre)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 # Pro menu focado na semana, o front precisa de:
 # aulas da semana -> data, tipoAula e agora com anotações
